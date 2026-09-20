@@ -98,3 +98,8 @@ AI Model
    │
    ▼
 Answer + Sources
+## 📸 Screenshots
+
+### Dashboard
+
+![AI Study Assistant Dashboard](screenshots/dashboard.png)
