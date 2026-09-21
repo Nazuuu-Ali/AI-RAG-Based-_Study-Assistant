@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timedelta
 
 import jwt
+import requests
 
 from dotenv import load_dotenv
 
@@ -55,7 +56,7 @@ from app.database import (
 # =========================================================
 
 from app.rag import (
-    extract_text_from_pdf,
+    extract_text_from_file,
     split_text,
     store_document,
     search_similar_chunks_with_sources,
@@ -571,214 +572,292 @@ def login(
 
 # =========================================================
 # UPLOAD PDF
+# ========================================================
+# =========================================================
+# UPLOAD DOCUMENTS
 # =========================================================
 
 @app.post("/upload-pdfs")
 async def upload_pdfs(
-
-    files:
-        list[UploadFile]
-        = File(...),
-
-    current_user=
-        Depends(get_current_user)
-
+    files: list[UploadFile] = File(...),
+    current_user=Depends(get_current_user)
 ):
 
     user_id = current_user["id"]
 
-
     if not files:
-
         raise HTTPException(
-
             status_code=400,
-
-            detail=
-                "Please upload at least one PDF"
-
+            detail="Please upload at least one file"
         )
 
+    # ==========================================
+    # SUPPORTED FILE TYPES
+    # ==========================================
+
+    allowed_extensions = {
+        ".pdf",
+        ".docx",
+        ".pptx",
+        ".xlsx",
+        ".txt",
+        ".csv",
+        ".md"
+    }
+
+    # ==========================================
+    # USER UPLOAD DIRECTORY
+    # ==========================================
 
     upload_directory = os.path.join(
-
         "uploads",
-
         str(user_id)
-
     )
-
 
     os.makedirs(
-
         upload_directory,
-
         exist_ok=True
-
     )
 
-
     uploaded_files = []
+    skipped_files = []
 
+    # ==========================================
+    # PROCESS EACH FILE
+    # ==========================================
 
     for file in files:
 
         if not file.filename:
-
             continue
 
+        # --------------------------------------
+        # SAFE FILE NAME
+        # --------------------------------------
 
-        if not file.filename.lower().endswith(
-            ".pdf"
-        ):
-
-            continue
-
-
-        file_path = os.path.join(
-
-            upload_directory,
-
+        safe_filename = os.path.basename(
             file.filename
-
         )
 
+        # --------------------------------------
+        # GET FILE EXTENSION
+        # --------------------------------------
 
-        file_content = await file.read()
+        extension = os.path.splitext(
+            safe_filename
+        )[1].lower()
 
+        # --------------------------------------
+        # CHECK FILE TYPE
+        # --------------------------------------
 
-        with open(
+        if extension not in allowed_extensions:
 
-            file_path,
-
-            "wb"
-
-        ) as saved_file:
-
-            saved_file.write(
-                file_content
+            skipped_files.append(
+                safe_filename
             )
 
+            continue
 
-        # -----------------------------------------
-        # EXTRACT PDF TEXT
-        # -----------------------------------------
+        # --------------------------------------
+        # FILE PATH
+        # --------------------------------------
 
-        pages = extract_text_from_pdf(
-
-            file_path
-
+        file_path = os.path.join(
+            upload_directory,
+            safe_filename
         )
 
+        # --------------------------------------
+        # SAVE FILE
+        # --------------------------------------
 
-        print(
-            "PDF:",
-            file.filename
-        )
+        try:
 
+            file_content = await file.read()
 
-        print(
-            "Extracted pages:",
-            len(pages)
-        )
+            with open(
+                file_path,
+                "wb"
+            ) as saved_file:
 
+                saved_file.write(
+                    file_content
+                )
+
+        except Exception as error:
+
+            print(
+                "File save error:",
+                error
+            )
+
+            skipped_files.append(
+                safe_filename
+            )
+
+            continue
+
+        # --------------------------------------
+        # EXTRACT TEXT
+        # --------------------------------------
+
+        try:
+
+            pages = extract_text_from_file(
+                file_path
+            )
+
+        except Exception as error:
+
+            print(
+                "File extraction error:",
+                error
+            )
+
+            if os.path.exists(file_path):
+
+                os.remove(
+                    file_path
+                )
+
+            skipped_files.append(
+                safe_filename
+            )
+
+            continue
+
+        # --------------------------------------
+        # CHECK EXTRACTED TEXT
+        # --------------------------------------
 
         if not pages:
 
             print(
-                "No text found in PDF:",
-                file.filename
+                "No text found:",
+                safe_filename
+            )
+
+            if os.path.exists(file_path):
+
+                os.remove(
+                    file_path
+                )
+
+            skipped_files.append(
+                safe_filename
             )
 
             continue
 
-
-        # -----------------------------------------
+        # --------------------------------------
         # CREATE CHUNKS
-        # -----------------------------------------
+        # --------------------------------------
 
         chunks = split_text(
-
             pages
-
         )
-
-
-        print(
-
-            "Created chunks:",
-
-            len(chunks)
-
-        )
-
 
         if not chunks:
 
+            print(
+                "No chunks created:",
+                safe_filename
+            )
+
+            if os.path.exists(file_path):
+
+                os.remove(
+                    file_path
+                )
+
+            skipped_files.append(
+                safe_filename
+            )
+
             continue
 
+        # --------------------------------------
+        # STORE IN CHROMADB
+        # --------------------------------------
 
-        # -----------------------------------------
-        # STORE IN CHROMA
-        # -----------------------------------------
+        try:
 
-        chunk_count = store_document(
+            chunk_count = store_document(
+                chunks,
+                safe_filename,
+                user_id
+            )
 
-            chunks,
+        except Exception as error:
 
-            file.filename,
+            print(
+                "ChromaDB storage error:",
+                error
+            )
 
-            user_id
+            if os.path.exists(file_path):
 
-        )
+                os.remove(
+                    file_path
+                )
 
+            skipped_files.append(
+                safe_filename
+            )
 
-        # -----------------------------------------
+            continue
+
+        # --------------------------------------
         # SAVE DATABASE RECORD
-        # -----------------------------------------
+        # --------------------------------------
 
         save_document(
-
             user_id=user_id,
-
-            filename=file.filename,
-
+            filename=safe_filename,
             chunk_count=chunk_count
-
         )
 
+        # --------------------------------------
+        # ADD TO SUCCESS LIST
+        # --------------------------------------
 
         uploaded_files.append({
 
             "filename":
-                file.filename,
+                safe_filename,
 
-            "chunks":
+            "chunk_count":
                 chunk_count
 
         })
 
+    # ==========================================
+    # CHECK RESULT
+    # ==========================================
 
     if not uploaded_files:
 
         raise HTTPException(
-
             status_code=400,
-
             detail=
-                "No valid PDF could be processed. "
-                "The PDF may be scanned/image-based."
-
+                "No supported files could be processed."
         )
 
+    # ==========================================
+    # RESPONSE
+    # ==========================================
 
     return {
 
         "message":
-            "PDFs uploaded successfully",
+            "Files uploaded successfully.",
 
-        "files":
-            uploaded_files
+        "uploaded_files":
+            uploaded_files,
+
+        "skipped_files":
+            skipped_files
 
     }
 
@@ -962,117 +1041,44 @@ def delete_document_by_id(
 # =========================================================
 # ASK AI — RAG
 # =========================================================
-
 @app.get("/ask")
 def ask_ai(
-
     question: str,
-
     user_id: int,
-
-    current_user=
-        Depends(get_current_user)
-
+    current_user=Depends(get_current_user)
 ):
 
-    # -----------------------------------------
-    # VERIFY USER
-    # -----------------------------------------
-
-    verify_user_access(
-
-        user_id,
-
-        current_user
-
-    )
-
+    verify_user_access(user_id, current_user)
 
     question = question.strip()
 
-
     if not question:
-
         raise HTTPException(
-
             status_code=400,
-
-            detail=
-                "Question cannot be empty"
-
+            detail="Question cannot be empty"
         )
 
-
     # -----------------------------------------
-    # SEARCH VECTOR DATABASE
+    # RAG SEARCH
     # -----------------------------------------
 
-    results = (
-        search_similar_chunks_with_sources(
-
-            question=question,
-
-            user_id=user_id,
-
-            top_k=5
-
-        )
+    results = search_similar_chunks_with_sources(
+        question=question,
+        user_id=user_id,
+        top_k=5
     )
 
-
-    print(
-        "================================="
-    )
-
-
-    print(
-        "QUESTION:",
-        question
-    )
-
-
-    print(
-        "USER ID:",
-        user_id
-    )
-
-
-    print(
-        "RAG RESULTS:",
-        len(results)
-    )
-
+    print("=================================")
+    print("QUESTION:", question)
+    print("USER ID:", user_id)
+    print("RAG RESULTS:", len(results))
 
     for result in results:
+        print("SOURCE:", result["source"])
+        print("PAGE:", result["page"])
+        print("DISTANCE:", result["distance"])
 
-        print(
-
-            "SOURCE:",
-            result["source"]
-
-        )
-
-
-        print(
-
-            "PAGE:",
-            result["page"]
-
-        )
-
-
-        print(
-
-            "DISTANCE:",
-            result["distance"]
-
-        )
-
-
-    print(
-        "================================="
-    )
-
+    print("=================================")
 
     # -----------------------------------------
     # NO RESULTS
@@ -1081,38 +1087,21 @@ def ask_ai(
     if not results:
 
         answer = (
-
             "I couldn't find the answer to this "
-
             "question in your uploaded study material."
-
         )
-
 
         save_chat(
-
             user_id,
-
             question,
-
             answer
-
         )
 
-
         return {
-
-            "question":
-                question,
-
-            "answer":
-                answer,
-
-            "sources":
-                []
-
+            "question": question,
+            "answer": answer,
+            "sources": []
         }
-
 
     # -----------------------------------------
     # BUILD CONTEXT
@@ -1120,13 +1109,10 @@ def ask_ai(
 
     context_parts = []
 
-
     for result in results:
 
         context_parts.append(
-
             f"""
-
 SOURCE:
 {result['source']}
 
@@ -1135,23 +1121,16 @@ PAGE:
 
 CONTENT:
 {result['text']}
-
 """
-
         )
 
-
-    context = "\n\n".join(
-        context_parts
-    )
-
+    context = "\n\n".join(context_parts)
 
     # -----------------------------------------
     # AI PROMPT
     # -----------------------------------------
 
     prompt = f"""
-
 You are an AI Study Assistant.
 
 Your job is to answer the user's question
@@ -1160,108 +1139,76 @@ using the uploaded study material.
 IMPORTANT RULES:
 
 1. Use the provided study material.
-
 2. Do not invent information.
-
 3. Do not make up facts.
-
 4. If the answer is present in the material,
    answer it clearly.
-
 5. You can explain difficult concepts in
    simple language.
-
 6. Stay faithful to the uploaded material.
-
 7. If the material genuinely does not contain
    the answer, respond with:
 
 I couldn't find the answer to this question
 in your uploaded study material.
 
-
 UPLOADED STUDY MATERIAL:
-
 {context}
 
-
 USER QUESTION:
-
 {question}
 
-
 ANSWER:
-
 """
 
-
     # -----------------------------------------
-    # CALL OPENROUTER
+    # OPENROUTER
     # -----------------------------------------
 
     try:
 
-        response = client.chat.completions.create(
-
-            model="openrouter/free",
-
-            messages=[
-
-                {
-
-                    "role":
-                        "user",
-
-                    "content":
-                        prompt
-
-                }
-
-            ]
-
+        response = requests.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+                "Content-Type": "application/json"
+            },
+            json={
+                "model": "openrouter/free",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": prompt
+                    }
+                ]
+            },
+            timeout=120
         )
 
+        response.raise_for_status()
 
-        answer = (
-            response
-            .choices[0]
-            .message
-            .content
-        )
+        data = response.json()
 
+        answer = data["choices"][0]["message"]["content"]
 
     except Exception as error:
 
-        print(
-            "OpenRouter error:",
-            error
-        )
-
+        print("OpenRouter error:", error)
 
         raise HTTPException(
-
             status_code=500,
-
-            detail=
-                "AI service error. Please try again."
-
+            detail="AI service error. Please try again."
         )
-
 
     # -----------------------------------------
     # SAVE CHAT
     # -----------------------------------------
 
     save_chat(
-
         user_id,
-
         question,
-
         answer
-
     )
-
 
     # -----------------------------------------
     # SOURCES
@@ -1269,34 +1216,18 @@ ANSWER:
 
     sources = []
 
-
     for result in results:
 
         sources.append({
-
-            "source":
-                result["source"],
-
-            "page":
-                result["page"],
-
-            "distance":
-                result["distance"]
-
+            "source": result["source"],
+            "page": result["page"],
+            "distance": result["distance"]
         })
 
-
     return {
-
-        "question":
-            question,
-
-        "answer":
-            answer,
-
-        "sources":
-            sources
-
+        "question": question,
+        "answer": answer,
+        "sources": sources
     }
 
 
