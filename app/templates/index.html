@@ -1287,7 +1287,7 @@
                     </h2>
 
                     <p>
-                        Upload PDFs that the AI can use
+                        Upload Files that the AI can use
                         for answering your questions.
                     </p>
 
@@ -1297,18 +1297,18 @@
                 <div class="upload-box">
 
                     <h3>
-                        📄 Upload Study PDFs
+                        📄 Upload your files
                     </h3>
 
                     <p>
-                        Select one or multiple PDF files.
+                       Select one or multiple files.
                     </p>
 
 
                     <input
                         type="file"
                         id="pdfFiles"
-                        accept=".pdf"
+                       accept=".pdf,.docx,.pptx,.xlsx,.txt,.csv,.md"
                         multiple
                     >
 
@@ -1316,12 +1316,12 @@
                     <br>
 
 
-                    <button
-                        class="upload-btn"
-                        onclick="uploadPDFs()"
-                    >
-                        Upload PDFs
-                    </button>
+                  <button 
+    class="upload-btn" 
+    onclick="uploadPDFs()" 
+>
+    Upload Files
+</button>
 
 
                     <div
@@ -2296,7 +2296,7 @@ async function uploadPDFs() {
         $("uploadMessage").innerHTML =
             `
             <div class="error">
-                Please select at least one PDF.
+                Please select at least one file.
             </div>
             `;
 
@@ -2326,8 +2326,8 @@ async function uploadPDFs() {
     $("uploadMessage").innerHTML =
         `
         <div class="loading">
-            Processing PDF...
-            Please wait.
+           Processing files...
+Please wait.
         </div>
         `;
 
@@ -2349,7 +2349,7 @@ async function uploadPDFs() {
             <div class="success">
                 ${escapeHTML(
                     data.message ||
-                    "PDF uploaded successfully."
+                    "Files uploaded successfully."
                 )}
             </div>
             `;
