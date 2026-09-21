@@ -1,20 +1,58 @@
 import os
 import json
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
-from fastapi.responses import HTMLResponse
+from datetime import datetime, timedelta
+
+import jwt
+
 from dotenv import load_dotenv
+
 from openai import OpenAI
+
+from fastapi import (
+    FastAPI,
+    Depends,
+    HTTPException,
+    UploadFile,
+    File
+)
+
+from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Depends
+
+from fastapi.security import (
+    HTTPBearer,
+    HTTPAuthorizationCredentials
+)
+
+from pydantic import BaseModel
+
+
+# =========================================================
+# DATABASE
+# =========================================================
 
 from app.database import (
     create_table,
     create_user,
     get_user_by_email,
     verify_password,
+
     save_quiz,
     get_quiz_history,
+
     save_chat,
     get_chat_history,
+
+    save_document,
+    get_documents,
+    get_document_by_id,
+    delete_document_record
 )
+
+
+# =========================================================
+# RAG
+# =========================================================
 
 from app.rag import (
     extract_text_from_pdf,
@@ -22,58 +60,294 @@ from app.rag import (
     store_document,
     search_similar_chunks_with_sources,
     get_uploaded_documents,
-    delete_document,
+    delete_document
 )
 
 
 # =========================================================
-# SETUP
+# ENVIRONMENT
 # =========================================================
 
 load_dotenv()
 
-app = FastAPI(
-    title="AI Study Assistant",
-    version="1.0"
+
+OPENROUTER_API_KEY = os.getenv(
+    "OPENROUTER_API_KEY"
 )
+
+
+JWT_SECRET_KEY = os.getenv(
+    "JWT_SECRET_KEY"
+)
+
+
+JWT_ALGORITHM = "HS256"
+
+
+# =========================================================
+# OPENROUTER CLIENT
+# =========================================================
 
 client = OpenAI(
-    base_url="https://openrouter.ai/api/v1",
-    api_key=os.getenv("OPENROUTER_API_KEY")
+
+    base_url=
+        "https://openrouter.ai/api/v1",
+
+    api_key=
+        OPENROUTER_API_KEY
+
 )
 
-UPLOAD_FOLDER = "uploads"
 
-os.makedirs(
-    UPLOAD_FOLDER,
-    exist_ok=True
+# =========================================================
+# FASTAPI APP
+# =========================================================
+
+app = FastAPI(
+
+    title="AI Study Assistant",
+
+    version="1.0.0"
+
 )
+
+
+# =========================================================
+# AUTH SECURITY
+# =========================================================
+
+security = HTTPBearer()
+
+
+# =========================================================
+# CREATE DATABASE TABLES
+# =========================================================
 
 create_table()
 
 
 # =========================================================
-# HOME
+# JWT TOKEN
 # =========================================================
 
-@app.get("/", response_class=HTMLResponse)
-def home():
+def create_access_token(
+    user_id,
+    email
+):
 
-    file_path = os.path.join(
-        "app",
-        "templates",
-        "index.html"
+    expire = (
+        datetime.utcnow()
+        + timedelta(hours=24)
     )
 
-    with open(
-        file_path,
-        "r",
-        encoding="utf-8"
-    ) as file:
 
-        return HTMLResponse(
-            file.read()
+    payload = {
+
+        "sub":
+            str(user_id),
+
+        "email":
+            email,
+
+        "exp":
+            expire
+
+    }
+
+
+    token = jwt.encode(
+
+        payload,
+
+        JWT_SECRET_KEY,
+
+        algorithm=JWT_ALGORITHM
+
+    )
+
+
+    return token
+
+
+# =========================================================
+# CURRENT USER
+# =========================================================
+
+def get_current_user(
+
+    credentials:
+        HTTPAuthorizationCredentials
+        = Depends(security)
+
+):
+
+    token = credentials.credentials
+
+
+    try:
+
+        payload = jwt.decode(
+
+            token,
+
+            JWT_SECRET_KEY,
+
+            algorithms=[
+                JWT_ALGORITHM
+            ]
+
         )
+
+
+        user_id = payload.get(
+            "sub"
+        )
+
+
+        email = payload.get(
+            "email"
+        )
+
+
+        if user_id is None:
+
+            raise HTTPException(
+
+                status_code=401,
+
+                detail=
+                    "Invalid authentication token"
+
+            )
+
+
+        return {
+
+            "id":
+                int(user_id),
+
+            "email":
+                email
+
+        }
+
+
+    except jwt.ExpiredSignatureError:
+
+        raise HTTPException(
+
+            status_code=401,
+
+            detail="Token has expired"
+
+        )
+
+
+    except jwt.InvalidTokenError:
+
+        raise HTTPException(
+
+            status_code=401,
+
+            detail="Invalid authentication token"
+
+        )
+
+
+# =========================================================
+# USER ACCESS CHECK
+# =========================================================
+
+def verify_user_access(
+    requested_user_id,
+    current_user
+):
+
+    if int(requested_user_id) != int(
+        current_user["id"]
+    ):
+
+        raise HTTPException(
+
+            status_code=403,
+
+            detail="Access denied"
+
+        )
+
+
+# =========================================================
+# REQUEST MODELS
+# =========================================================
+
+class RegisterRequest(BaseModel):
+
+    name: str
+
+    email: str
+
+    password: str
+
+
+class LoginRequest(BaseModel):
+
+    email: str
+
+    password: str
+
+
+class QuizRequest(BaseModel):
+
+    total_questions: int
+
+    score: int
+
+
+class StudyPlanRequest(BaseModel):
+
+    subject: str
+
+    hours: int
+
+
+# =========================================================
+# HOME PAGE
+# =========================================================
+
+@app.get(
+    "/",
+    response_class=HTMLResponse
+)
+def home():
+
+    try:
+
+        with open(
+
+            "app/templates/index.html",
+
+            "r",
+
+            encoding="utf-8"
+
+        ) as file:
+
+            return file.read()
+
+
+    except FileNotFoundError:
+
+        return """
+
+        <h1>
+            AI Study Assistant
+        </h1>
+
+        <p>
+            Frontend file not found.
+        </p>
+
+        """
 
 
 # =========================================================
@@ -82,53 +356,121 @@ def home():
 
 @app.post("/register")
 def register(
-    name: str = Form(...),
-    email: str = Form(...),
-    password: str = Form(...)
+    data: RegisterRequest
 ):
 
-    name = name.strip()
-    email = email.strip().lower()
+    name = data.name.strip()
+
+    email = data.email.strip().lower()
+
+    password = data.password
+
 
     if not name:
+
         raise HTTPException(
+
             status_code=400,
-            detail="Name is required."
+
+            detail="Name is required"
+
         )
+
+
+    if not email:
+
+        raise HTTPException(
+
+            status_code=400,
+
+            detail="Email is required"
+
+        )
+
 
     if len(password) < 6:
+
         raise HTTPException(
+
             status_code=400,
-            detail="Password must contain at least 6 characters."
+
+            detail=
+                "Password must contain at least 6 characters"
+
         )
 
-    existing_user = get_user_by_email(email)
 
-    if existing_user:
-        raise HTTPException(
-            status_code=400,
-            detail="An account with this email already exists."
-        )
-
-    user_id = create_user(
-        name,
-        email,
-        password
+    existing_user = get_user_by_email(
+        email
     )
 
-    if user_id is None:
+
+    if existing_user:
+
         raise HTTPException(
+
             status_code=400,
-            detail="Unable to create account."
+
+            detail="Email already registered"
+
         )
 
+
+    user_id = create_user(
+
+        name,
+
+        email,
+
+        password
+
+    )
+
+
+    if user_id is None:
+
+        raise HTTPException(
+
+            status_code=400,
+
+            detail="Could not create account"
+
+        )
+
+
+    token = create_access_token(
+
+        user_id,
+
+        email
+
+    )
+
+
     return {
-        "message": "Registration successful.",
+
+        "message":
+            "Registration successful",
+
+        "access_token":
+            token,
+
+        "token_type":
+            "bearer",
+
         "user": {
-            "id": user_id,
-            "name": name,
-            "email": email
+
+            "id":
+                user_id,
+
+            "name":
+                name,
+
+            "email":
+                email
+
         }
+
     }
 
 
@@ -138,130 +480,747 @@ def register(
 
 @app.post("/login")
 def login(
-    email: str = Form(...),
-    password: str = Form(...)
+    data: LoginRequest
 ):
 
-    email = email.strip().lower()
+    email = data.email.strip().lower()
 
-    user = get_user_by_email(email)
+    password = data.password
+
+
+    user = get_user_by_email(
+        email
+    )
+
 
     if user is None:
+
         raise HTTPException(
+
             status_code=401,
-            detail="Invalid email or password."
+
+            detail=
+                "Invalid email or password"
+
         )
+
 
     try:
 
-        valid = verify_password(
+        password_valid = verify_password(
+
             password,
+
             user["password"]
+
         )
+
 
     except Exception:
 
-        valid = False
+        password_valid = False
 
-    if not valid:
+
+    if not password_valid:
+
         raise HTTPException(
+
             status_code=401,
-            detail="Invalid email or password."
+
+            detail=
+                "Invalid email or password"
+
         )
 
+
+    token = create_access_token(
+
+        user["id"],
+
+        user["email"]
+
+    )
+
+
     return {
-        "message": "Login successful.",
+
+        "message":
+            "Login successful",
+
+        "access_token":
+            token,
+
+        "token_type":
+            "bearer",
+
         "user": {
-            "id": user["id"],
-            "name": user["name"],
-            "email": user["email"]
+
+            "id":
+                user["id"],
+
+            "name":
+                user["name"],
+
+            "email":
+                user["email"]
+
         }
+
     }
 
 
 # =========================================================
-# ASK AI
+# UPLOAD PDF
+# =========================================================
+
+@app.post("/upload-pdfs")
+async def upload_pdfs(
+
+    files:
+        list[UploadFile]
+        = File(...),
+
+    current_user=
+        Depends(get_current_user)
+
+):
+
+    user_id = current_user["id"]
+
+
+    if not files:
+
+        raise HTTPException(
+
+            status_code=400,
+
+            detail=
+                "Please upload at least one PDF"
+
+        )
+
+
+    upload_directory = os.path.join(
+
+        "uploads",
+
+        str(user_id)
+
+    )
+
+
+    os.makedirs(
+
+        upload_directory,
+
+        exist_ok=True
+
+    )
+
+
+    uploaded_files = []
+
+
+    for file in files:
+
+        if not file.filename:
+
+            continue
+
+
+        if not file.filename.lower().endswith(
+            ".pdf"
+        ):
+
+            continue
+
+
+        file_path = os.path.join(
+
+            upload_directory,
+
+            file.filename
+
+        )
+
+
+        file_content = await file.read()
+
+
+        with open(
+
+            file_path,
+
+            "wb"
+
+        ) as saved_file:
+
+            saved_file.write(
+                file_content
+            )
+
+
+        # -----------------------------------------
+        # EXTRACT PDF TEXT
+        # -----------------------------------------
+
+        pages = extract_text_from_pdf(
+
+            file_path
+
+        )
+
+
+        print(
+            "PDF:",
+            file.filename
+        )
+
+
+        print(
+            "Extracted pages:",
+            len(pages)
+        )
+
+
+        if not pages:
+
+            print(
+                "No text found in PDF:",
+                file.filename
+            )
+
+            continue
+
+
+        # -----------------------------------------
+        # CREATE CHUNKS
+        # -----------------------------------------
+
+        chunks = split_text(
+
+            pages
+
+        )
+
+
+        print(
+
+            "Created chunks:",
+
+            len(chunks)
+
+        )
+
+
+        if not chunks:
+
+            continue
+
+
+        # -----------------------------------------
+        # STORE IN CHROMA
+        # -----------------------------------------
+
+        chunk_count = store_document(
+
+            chunks,
+
+            file.filename,
+
+            user_id
+
+        )
+
+
+        # -----------------------------------------
+        # SAVE DATABASE RECORD
+        # -----------------------------------------
+
+        save_document(
+
+            user_id=user_id,
+
+            filename=file.filename,
+
+            chunk_count=chunk_count
+
+        )
+
+
+        uploaded_files.append({
+
+            "filename":
+                file.filename,
+
+            "chunks":
+                chunk_count
+
+        })
+
+
+    if not uploaded_files:
+
+        raise HTTPException(
+
+            status_code=400,
+
+            detail=
+                "No valid PDF could be processed. "
+                "The PDF may be scanned/image-based."
+
+        )
+
+
+    return {
+
+        "message":
+            "PDFs uploaded successfully",
+
+        "files":
+            uploaded_files
+
+    }
+
+
+# =========================================================
+# GET DOCUMENTS
+# =========================================================
+
+@app.get("/documents")
+def documents(
+
+    current_user=
+        Depends(get_current_user)
+
+):
+
+    user_id = current_user["id"]
+
+
+    documents = get_documents(
+
+        user_id
+
+    )
+
+
+    return {
+
+        "documents":
+            documents,
+
+        "count":
+            len(documents)
+
+    }
+
+
+# =========================================================
+# GET UPLOADED DOCUMENT NAMES
+# =========================================================
+
+@app.get("/uploaded-documents")
+def uploaded_documents(
+
+    current_user=
+        Depends(get_current_user)
+
+):
+
+    user_id = current_user["id"]
+
+
+    documents = get_uploaded_documents(
+
+        user_id
+
+    )
+
+
+    return {
+
+        "documents":
+            documents
+
+    }
+
+
+# =========================================================
+# DELETE DOCUMENT
+# =========================================================
+
+@app.delete(
+    "/documents/{document_id}"
+)
+def delete_document_by_id(
+
+    document_id: int,
+
+    current_user=
+        Depends(get_current_user)
+
+):
+
+    user_id = current_user["id"]
+
+
+    document = get_document_by_id(
+
+        document_id,
+
+        user_id
+
+    )
+
+
+    if document is None:
+
+        raise HTTPException(
+
+            status_code=404,
+
+            detail="Document not found"
+
+        )
+
+
+    filename = document["filename"]
+
+
+    # Delete Chroma vectors
+
+    chroma_deleted = delete_document(
+
+        filename,
+
+        user_id
+
+    )
+
+
+    # Delete database record
+
+    database_deleted = (
+        delete_document_record(
+
+            document_id,
+
+            user_id
+
+        )
+    )
+
+
+    # Delete actual PDF
+
+    file_path = os.path.join(
+
+        "uploads",
+
+        str(user_id),
+
+        filename
+
+    )
+
+
+    if os.path.exists(file_path):
+
+        try:
+
+            os.remove(file_path)
+
+        except Exception as error:
+
+            print(
+
+                "File deletion error:",
+
+                error
+
+            )
+
+
+    return {
+
+        "message":
+            "Document deleted successfully",
+
+        "filename":
+            filename,
+
+        "database_deleted":
+            database_deleted,
+
+        "vector_data_deleted":
+            chroma_deleted
+
+    }
+
+
+# =========================================================
+# ASK AI — RAG
 # =========================================================
 
 @app.get("/ask")
 def ask_ai(
+
     question: str,
-    user_id: int
+
+    user_id: int,
+
+    current_user=
+        Depends(get_current_user)
+
 ):
+
+    # -----------------------------------------
+    # VERIFY USER
+    # -----------------------------------------
+
+    verify_user_access(
+
+        user_id,
+
+        current_user
+
+    )
+
 
     question = question.strip()
 
+
     if not question:
+
         raise HTTPException(
+
             status_code=400,
-            detail="Question cannot be empty."
+
+            detail=
+                "Question cannot be empty"
+
         )
 
-    results = search_similar_chunks_with_sources(
-        question,
-        user_id,
-        top_k=3
+
+    # -----------------------------------------
+    # SEARCH VECTOR DATABASE
+    # -----------------------------------------
+
+    results = (
+        search_similar_chunks_with_sources(
+
+            question=question,
+
+            user_id=user_id,
+
+            top_k=5
+
+        )
     )
+
+
+    print(
+        "================================="
+    )
+
+
+    print(
+        "QUESTION:",
+        question
+    )
+
+
+    print(
+        "USER ID:",
+        user_id
+    )
+
+
+    print(
+        "RAG RESULTS:",
+        len(results)
+    )
+
+
+    for result in results:
+
+        print(
+
+            "SOURCE:",
+            result["source"]
+
+        )
+
+
+        print(
+
+            "PAGE:",
+            result["page"]
+
+        )
+
+
+        print(
+
+            "DISTANCE:",
+            result["distance"]
+
+        )
+
+
+    print(
+        "================================="
+    )
+
+
+    # -----------------------------------------
+    # NO RESULTS
+    # -----------------------------------------
+
+    if not results:
+
+        answer = (
+
+            "I couldn't find the answer to this "
+
+            "question in your uploaded study material."
+
+        )
+
+
+        save_chat(
+
+            user_id,
+
+            question,
+
+            answer
+
+        )
+
+
+        return {
+
+            "question":
+                question,
+
+            "answer":
+                answer,
+
+            "sources":
+                []
+
+        }
+
+
+    # -----------------------------------------
+    # BUILD CONTEXT
+    # -----------------------------------------
 
     context_parts = []
 
-    for item in results:
+
+    for result in results:
 
         context_parts.append(
-            f"Source: {item['source']}\n"
-            f"Content: {item['text']}"
+
+            f"""
+
+SOURCE:
+{result['source']}
+
+PAGE:
+{result['page']}
+
+CONTENT:
+{result['text']}
+
+"""
+
         )
+
 
     context = "\n\n".join(
         context_parts
     )
 
-    if context:
 
-        prompt = f"""
+    # -----------------------------------------
+    # AI PROMPT
+    # -----------------------------------------
+
+    prompt = f"""
+
 You are an AI Study Assistant.
 
-Answer the student's question using the
-uploaded study material.
+Your job is to answer the user's question
+using the uploaded study material.
 
-Study material:
+IMPORTANT RULES:
+
+1. Use the provided study material.
+
+2. Do not invent information.
+
+3. Do not make up facts.
+
+4. If the answer is present in the material,
+   answer it clearly.
+
+5. You can explain difficult concepts in
+   simple language.
+
+6. Stay faithful to the uploaded material.
+
+7. If the material genuinely does not contain
+   the answer, respond with:
+
+I couldn't find the answer to this question
+in your uploaded study material.
+
+
+UPLOADED STUDY MATERIAL:
+
 {context}
 
-Question:
+
+USER QUESTION:
+
 {question}
 
-Rules:
-- Explain clearly.
-- Prefer the uploaded material.
-- Do not invent information.
-- If the answer is not found in the uploaded material,
-  clearly say so.
+
+ANSWER:
+
 """
 
-    else:
 
-        prompt = f"""
-You are an AI Study Assistant.
-
-The student has not uploaded relevant study material.
-
-Question:
-{question}
-
-Answer clearly and educationally.
-"""
+    # -----------------------------------------
+    # CALL OPENROUTER
+    # -----------------------------------------
 
     try:
 
         response = client.chat.completions.create(
+
             model="openrouter/free",
+
             messages=[
+
                 {
-                    "role": "user",
-                    "content": prompt
+
+                    "role":
+                        "user",
+
+                    "content":
+                        prompt
+
                 }
+
             ]
+
         )
+
 
         answer = (
             response
@@ -270,195 +1229,74 @@ Answer clearly and educationally.
             .content
         )
 
+
     except Exception as error:
 
-        raise HTTPException(
-            status_code=500,
-            detail=f"AI request failed: {str(error)}"
+        print(
+            "OpenRouter error:",
+            error
         )
 
+
+        raise HTTPException(
+
+            status_code=500,
+
+            detail=
+                "AI service error. Please try again."
+
+        )
+
+
+    # -----------------------------------------
+    # SAVE CHAT
+    # -----------------------------------------
+
     save_chat(
+
         user_id,
+
         question,
+
         answer
+
     )
+
+
+    # -----------------------------------------
+    # SOURCES
+    # -----------------------------------------
 
     sources = []
 
-    for item in results:
+
+    for result in results:
 
         sources.append({
-            "source": item["source"],
-            "distance": item["distance"]
+
+            "source":
+                result["source"],
+
+            "page":
+                result["page"],
+
+            "distance":
+                result["distance"]
+
         })
 
-    return {
-        "question": question,
-        "answer": answer,
-        "sources": sources
-    }
-
-
-# =========================================================
-# UPLOAD PDFS
-# =========================================================
-
-@app.post("/upload-pdfs")
-async def upload_pdfs(
-    user_id: int = Form(...),
-    files: list[UploadFile] = File(...)
-):
-
-    if not files:
-        raise HTTPException(
-            status_code=400,
-            detail="Please select at least one PDF."
-        )
-
-    uploaded_files = []
-
-    user_folder = os.path.join(
-        UPLOAD_FOLDER,
-        str(user_id)
-    )
-
-    os.makedirs(
-        user_folder,
-        exist_ok=True
-    )
-
-    for file in files:
-
-        if not file.filename:
-            continue
-
-        filename = file.filename
-
-        if not filename.lower().endswith(".pdf"):
-            continue
-
-        file_path = os.path.join(
-            user_folder,
-            filename
-        )
-
-        content = await file.read()
-
-        with open(
-            file_path,
-            "wb"
-        ) as output:
-
-            output.write(content)
-
-        try:
-
-            text = extract_text_from_pdf(
-                file_path
-            )
-
-            if not text.strip():
-
-                os.remove(
-                    file_path
-                )
-
-                continue
-
-            chunks = split_text(
-                text
-            )
-
-            store_document(
-                chunks,
-                filename,
-                user_id
-            )
-
-            uploaded_files.append({
-                "filename": filename,
-                "chunks": len(chunks)
-            })
-
-        except Exception as error:
-
-            print(
-                "PDF processing error:",
-                error
-            )
 
     return {
-        "message": "PDF upload completed.",
-        "uploaded_files": uploaded_files
-    }
 
+        "question":
+            question,
 
-# =========================================================
-# GET DOCUMENTS
-# =========================================================
+        "answer":
+            answer,
 
-@app.get("/uploaded-documents")
-def uploaded_documents(
-    user_id: int
-):
+        "sources":
+            sources
 
-    documents = get_uploaded_documents(
-        user_id
-    )
-
-    return {
-        "documents": documents
-    }
-
-
-# =========================================================
-# DELETE DOCUMENT
-# =========================================================
-
-@app.delete("/delete-document")
-def remove_document(
-    filename: str,
-    user_id: int
-):
-
-    deleted = delete_document(
-        filename,
-        user_id
-    )
-
-    user_folder = os.path.join(
-        UPLOAD_FOLDER,
-        str(user_id)
-    )
-
-    file_path = os.path.join(
-        user_folder,
-        filename
-    )
-
-    file_deleted = False
-
-    if os.path.exists(file_path):
-
-        try:
-
-            os.remove(
-                file_path
-            )
-
-            file_deleted = True
-
-        except Exception as error:
-
-            print(
-                "File delete error:",
-                error
-            )
-
-    return {
-        "message": "Document deleted.",
-        "rag_deleted": deleted,
-        "file_deleted": file_deleted
     }
 
 
@@ -468,133 +1306,250 @@ def remove_document(
 
 @app.get("/generate-mcqs")
 def generate_mcqs(
+
+    topic: str,
+
     user_id: int,
-    topic: str = "",
-    count: int = 5
+
+    count: int = 5,
+
+    current_user=
+        Depends(get_current_user)
+
 ):
 
-    if count < 1:
-        count = 1
+    verify_user_access(
 
-    if count > 20:
-        count = 20
+        user_id,
+
+        current_user
+
+    )
+
+
+    if count < 1 or count > 20:
+
+        raise HTTPException(
+
+            status_code=400,
+
+            detail=
+                "Count must be between 1 and 20"
+
+        )
+
 
     topic = topic.strip()
 
-    search_topic = topic
 
-    if not search_topic:
-        search_topic = "important concepts"
+    if not topic:
 
-    results = search_similar_chunks_with_sources(
-        search_topic,
-        user_id,
-        top_k=5
+        raise HTTPException(
+
+            status_code=400,
+
+            detail="Topic is required"
+
+        )
+
+
+    # -----------------------------------------
+    # RETRIEVE MATERIAL
+    # -----------------------------------------
+
+    results = (
+        search_similar_chunks_with_sources(
+
+            question=topic,
+
+            user_id=user_id,
+
+            top_k=8
+
+        )
     )
+
+
+    if not results:
+
+        raise HTTPException(
+
+            status_code=404,
+
+            detail=
+                "No relevant study material found"
+
+        )
+
+
+    # -----------------------------------------
+    # CONTEXT
+    # -----------------------------------------
 
     context_parts = []
 
-    for item in results:
+
+    for result in results:
 
         context_parts.append(
-            f"Source: {item['source']}\n"
-            f"Content: {item['text']}"
+
+            f"""
+
+PAGE:
+{result['page']}
+
+CONTENT:
+
+{result['text']}
+
+"""
+
         )
+
 
     context = "\n\n".join(
         context_parts
     )
 
+
+    # -----------------------------------------
+    # MCQ PROMPT
+    # -----------------------------------------
+
     prompt = f"""
+
 You are an AI Study Assistant.
 
-Create exactly {count} multiple-choice questions.
+Create {count} multiple-choice questions.
 
-Topic:
-{topic if topic else "General"}
+Use ONLY the study material below.
 
-Study material:
+Do not use general knowledge.
+
+Do not invent facts.
+
+TOPIC:
+
+{topic}
+
+
+STUDY MATERIAL:
+
 {context}
+
 
 Return ONLY valid JSON.
 
-Format:
+Required format:
 
 [
   {{
-    "question": "Question text",
+    "question": "Question",
     "options": [
       "Option A",
       "Option B",
       "Option C",
       "Option D"
     ],
-    "answer": "Option A"
+    "answer": "Correct option"
   }}
 ]
 
-Rules:
-- Exactly 4 options.
-- One correct answer.
-- The answer must exactly match one option.
-- Do not add explanations.
 """
+
+
+    # -----------------------------------------
+    # OPENROUTER
+    # -----------------------------------------
 
     try:
 
         response = client.chat.completions.create(
+
             model="openrouter/free",
+
             messages=[
+
                 {
-                    "role": "user",
-                    "content": prompt
+
+                    "role":
+                        "user",
+
+                    "content":
+                        prompt
+
                 }
+
             ]
+
         )
 
-        content = (
+
+        raw_answer = (
             response
             .choices[0]
             .message
             .content
-            .strip()
         )
 
-        if content.startswith("```"):
-
-            content = content.replace(
-                "```json",
-                ""
-            )
-
-            content = content.replace(
-                "```",
-                ""
-            )
-
-            content = content.strip()
-
-        questions = json.loads(
-            content
-        )
-
-    except json.JSONDecodeError:
-
-        raise HTTPException(
-            status_code=500,
-            detail="AI returned invalid quiz data."
-        )
 
     except Exception as error:
 
-        raise HTTPException(
-            status_code=500,
-            detail=f"MCQ generation failed: {str(error)}"
+        print(
+            "MCQ AI error:",
+            error
         )
 
+
+        raise HTTPException(
+
+            status_code=500,
+
+            detail=
+                "AI service error"
+
+        )
+
+
+    # -----------------------------------------
+    # CLEAN JSON
+    # -----------------------------------------
+    try:
+
+        clean_answer = raw_answer.strip()
+
+        if clean_answer.startswith("```"):
+
+            clean_answer = (
+                clean_answer
+                .replace("```json", "")
+                .replace("```", "")
+                .strip()
+            )
+
+        questions = json.loads(clean_answer)
+
+    except Exception as error:
+
+        print(
+            "MCQ JSON error:",
+            error
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="AI returned invalid MCQ format"
+        )
+
+
     return {
-        "questions": questions,
-        "topic": topic
+
+        "topic":
+            topic,
+
+        "questions":
+            questions
+
     }
 
 
@@ -604,37 +1559,98 @@ Rules:
 
 @app.post("/save-quiz")
 def save_quiz_result(
-    user_id: int = Form(...),
-    total_questions: int = Form(...),
-    score: int = Form(...)
+
+    user_id: int,
+
+    data: QuizRequest,
+
+    current_user=
+        Depends(get_current_user)
+
 ):
 
-    if total_questions <= 0:
+    verify_user_access(
 
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid number of questions."
-        )
-
-    save_quiz(
         user_id,
-        total_questions,
-        score
+
+        current_user
+
     )
 
+
+    if data.total_questions <= 0:
+
+        raise HTTPException(
+
+            status_code=400,
+
+            detail=
+                "Total questions must be greater than zero"
+
+        )
+
+
+    if data.score < 0:
+
+        raise HTTPException(
+
+            status_code=400,
+
+            detail=
+                "Score cannot be negative"
+
+        )
+
+
+    if data.score > data.total_questions:
+
+        raise HTTPException(
+
+            status_code=400,
+
+            detail=
+                "Score cannot exceed total questions"
+
+        )
+
+
+    save_quiz(
+
+        user_id,
+
+        data.total_questions,
+
+        data.score
+
+    )
+
+
     percentage = (
-        score /
-        total_questions
+
+        data.score /
+
+        data.total_questions
+
     ) * 100
 
+
     return {
-        "message": "Quiz result saved.",
-        "score": score,
-        "total_questions": total_questions,
-        "percentage": round(
-            percentage,
-            2
-        )
+
+        "message":
+            "Quiz saved successfully",
+
+        "score":
+            data.score,
+
+        "total_questions":
+            data.total_questions,
+
+        "percentage":
+            round(
+                percentage,
+                2
+            )
+
     }
 
 
@@ -644,15 +1660,35 @@ def save_quiz_result(
 
 @app.get("/quiz-history")
 def quiz_history(
-    user_id: int
+
+    user_id: int,
+
+    current_user=
+        Depends(get_current_user)
+
 ):
 
-    history = get_quiz_history(
-        user_id
+    verify_user_access(
+
+        user_id,
+
+        current_user
+
     )
 
+
+    history = get_quiz_history(
+
+        user_id
+
+    )
+
+
     return {
-        "history": history
+
+        "history":
+            history
+
     }
 
 
@@ -662,15 +1698,35 @@ def quiz_history(
 
 @app.get("/chat-history")
 def chat_history(
-    user_id: int
+
+    user_id: int,
+
+    current_user=
+        Depends(get_current_user)
+
 ):
 
-    history = get_chat_history(
-        user_id
+    verify_user_access(
+
+        user_id,
+
+        current_user
+
     )
 
+
+    history = get_chat_history(
+
+        user_id
+
+    )
+
+
     return {
-        "history": history
+
+        "history":
+            history
+
     }
 
 
@@ -678,70 +1734,91 @@ def chat_history(
 # STUDY PLAN
 # =========================================================
 
-@app.get("/study-plan")
+@app.post("/study-plan")
 def study_plan(
-    subject: str,
-    hours: int = 2
+
+    data: StudyPlanRequest
+
 ):
 
-    subject = subject.strip()
+    subject = data.subject.strip()
+
 
     if not subject:
 
         raise HTTPException(
+
             status_code=400,
-            detail="Subject is required."
+
+            detail=
+                "Subject is required"
+
         )
 
-    prompt = f"""
-Create a practical study plan.
 
-Subject:
-{subject}
-
-Available time:
-{hours} hours per day.
-
-Include:
-1. Learning
-2. Practice
-3. Revision
-4. Breaks
-5. Final review
-
-Keep it simple and useful.
-"""
-
-    try:
-
-        response = client.chat.completions.create(
-            model="openrouter/free",
-            messages=[
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ]
-        )
-
-        plan = (
-            response
-            .choices[0]
-            .message
-            .content
-        )
-
-    except Exception as error:
+    if data.hours < 1 or data.hours > 24:
 
         raise HTTPException(
-            status_code=500,
-            detail=f"Study plan failed: {str(error)}"
+
+            status_code=400,
+
+            detail=
+                "Hours must be between 1 and 24"
+
         )
 
+
+    total_hours = data.hours
+
+
+    theory_hours = round(
+
+        total_hours * 0.4,
+
+        1
+
+    )
+
+
+    practice_hours = round(
+
+        total_hours * 0.4,
+
+        1
+
+    )
+
+
+    revision_hours = round(
+
+        total_hours * 0.2,
+
+        1
+
+    )
+
+
     return {
-        "subject": subject,
-        "hours": hours,
-        "plan": plan
+
+        "subject":
+            subject,
+
+        "total_hours":
+            total_hours,
+
+        "plan": {
+
+            "theory":
+                theory_hours,
+
+            "practice":
+                practice_hours,
+
+            "revision":
+                revision_hours
+
+        }
+
     }
 
 
@@ -750,9 +1827,209 @@ Keep it simple and useful.
 # =========================================================
 
 @app.on_event("startup")
-def startup():
+async def startup_event():
 
-    print("=" * 50)
-    print("AI Study Assistant started!")
-    print("http://127.0.0.1:8000")
-    print("=" * 50)
+    print(
+        "========================================"
+    )
+
+    print(
+        "AI Study Assistant started successfully."
+    )
+
+    print(
+        "RAG system: ACTIVE"
+    )
+
+    print(
+        "OpenRouter: ACTIVE"
+    )
+
+    print(
+        "========================================"
+    )
+    # =========================================================
+# SUMMARIZE DOCUMENT
+# =========================================================
+# =========================================================
+# SUMMARIZE DOCUMENT
+# =========================================================
+
+@app.get("/summarize-document")
+def summarize_document(
+    source: str,
+    user_id: int
+):
+    try:
+
+        user_id = int(user_id)
+
+        # Retrieve chunks from the user's study material
+        results = search_similar_chunks_with_sources(
+            "Give a complete summary of this document",
+            user_id,
+            top_k=10
+        )
+
+        # Keep only the selected document
+        document_results = [
+            item
+            for item in results
+            if item.get("source") == source
+        ]
+
+        if not document_results:
+            raise HTTPException(
+                status_code=404,
+                detail="Could not find content from this document."
+            )
+
+        context = "\n\n".join(
+            item["text"]
+            for item in document_results
+        )
+
+        prompt = f"""
+You are an AI study assistant.
+
+Summarize the following study material.
+
+Rules:
+- Use only the provided study material.
+- Do not invent information.
+- Keep the important concepts, definitions, facts and key points.
+- Organize the summary with clear headings and bullet points.
+- Make it useful for a university student.
+
+STUDY MATERIAL:
+
+{context}
+
+SUMMARY:
+"""
+
+        response = client.chat.completions.create(
+            model="openrouter/free",
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a helpful academic study assistant."
+                    )
+                },
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ]
+        )
+
+        answer = response.choices[0].message.content
+
+        return {
+            "source": source,
+            "summary": answer
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+
+        print("Summarize error:", error)
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to summarize document."
+        )
+
+
+# =========================================================
+# EXPLAIN TOPIC
+# =========================================================
+@app.get("/explain-topic")
+def explain_topic(
+    topic: str,
+    user_id: int
+):
+    try:
+
+        user_id = int(user_id)
+
+        if not topic.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Topic is required."
+            )
+
+        results = search_similar_chunks_with_sources(
+            topic,
+            user_id,
+            top_k=5
+        )
+
+        if not results:
+            raise HTTPException(
+                status_code=404,
+                detail="Could not find this topic in your uploaded study material."
+            )
+
+        context = "\n\n".join(
+            item["text"]
+            for item in results
+        )
+
+        prompt = f"""
+You are an AI study assistant.
+
+Explain the topic below using the provided study material.
+
+Topic:
+{topic}
+
+Study Material:
+{context}
+
+Rules:
+- Use the study material as the primary source.
+- Do not invent facts.
+- Explain the concept in simple language.
+- Break difficult ideas into smaller parts.
+- Give a simple example when supported by the material.
+- Make it suitable for a university student.
+
+EXPLANATION:
+"""
+
+        response = client.chat.completions.create(
+            model="openrouter/free",
+            messages=[
+                {
+                    "role": "system",
+                    "content": "You are a helpful academic study assistant."
+                },
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ]
+        )
+
+        answer = response.choices[0].message.content
+
+        return {
+            "topic": topic,
+            "explanation": answer
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+
+        print("Explain topic error:", error)
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to explain topic."
+        )

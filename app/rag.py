@@ -1,127 +1,138 @@
 from sentence_transformers import SentenceTransformer
 from pypdf import PdfReader
-
 import chromadb
 import uuid
 
 
-# ==================================================
+# =========================================================
 # EMBEDDING MODEL
-# ==================================================
+# =========================================================
 
 model = SentenceTransformer(
     "all-MiniLM-L6-v2"
 )
 
 
-# ==================================================
-# CHROMADB
-# ==================================================
+# =========================================================
+# CHROMA DATABASE
+# =========================================================
 
 chroma_client = chromadb.PersistentClient(
     path="chroma_db"
 )
-
 
 collection = chroma_client.get_or_create_collection(
     name="study_documents"
 )
 
 
-# ==================================================
-# EXTRACT PDF TEXT
-# ==================================================
+# =========================================================
+# PDF TEXT EXTRACTION
+# =========================================================
 
 def extract_text_from_pdf(pdf_path):
 
-    reader = PdfReader(
-        pdf_path
-    )
+    reader = PdfReader(pdf_path)
 
-    text = ""
+    pages = []
 
-
-    for page in reader.pages:
+    for page_number, page in enumerate(
+        reader.pages,
+        start=1
+    ):
 
         page_text = page.extract_text()
 
+        if page_text and page_text.strip():
 
-        if page_text:
-
-            text += (
-                page_text +
-                "\n"
+            pages.append(
+                {
+                    "page": page_number,
+                    "text": page_text.strip()
+                }
             )
 
+    print(
+        f"PDF extracted pages: {len(pages)}"
+    )
 
-    return text
+    return pages
 
 
-# ==================================================
-# SPLIT TEXT
-# ==================================================
+# =========================================================
+# TEXT CHUNKING
+# =========================================================
 
 def split_text(
-    text,
+    pages,
     chunk_size=800,
-    overlap=100
+    overlap=150
 ):
 
     chunks = []
 
-    start = 0
+    step = chunk_size - overlap
 
-    step = (
-        chunk_size -
-        overlap
+    for page_data in pages:
+
+        page_number = page_data["page"]
+
+        text = page_data["text"]
+
+        start = 0
+
+        while start < len(text):
+
+            end = start + chunk_size
+
+            chunk_text = text[
+                start:end
+            ].strip()
+
+            if chunk_text:
+
+                chunks.append(
+                    {
+                        "text": chunk_text,
+                        "page": page_number
+                    }
+                )
+
+            start += step
+
+    print(
+        f"Created chunks: {len(chunks)}"
     )
-
-
-    while start < len(text):
-
-        end = (
-            start +
-            chunk_size
-        )
-
-
-        chunk = text[
-            start:end
-        ].strip()
-
-
-        if chunk:
-
-            chunks.append(
-                chunk
-            )
-
-
-        start += step
-
 
     return chunks
 
 
-# ==================================================
+# =========================================================
 # CREATE EMBEDDINGS
-# ==================================================
+# =========================================================
 
-def create_embeddings(
-    chunks
-):
+def create_embeddings(chunks):
+
+    if not chunks:
+
+        return []
+
+    texts = [
+        chunk["text"]
+        for chunk in chunks
+    ]
 
     embeddings = model.encode(
-        chunks
+        texts,
+        normalize_embeddings=True
     )
-
 
     return embeddings.tolist()
 
 
-# ==================================================
+# =========================================================
 # STORE DOCUMENT
-# ==================================================
+# =========================================================
 
 def store_document(
     new_chunks,
@@ -129,19 +140,25 @@ def store_document(
     user_id
 ):
 
+    # IMPORTANT:
+    # Always store user_id as STRING
+    user_id = str(user_id)
+
     if not new_chunks:
+
+        print(
+            "No chunks to store."
+        )
 
         return 0
 
-
-    # ----------------------------------------------
-    # Remove previous version of same PDF
-    # for same user
-    # ----------------------------------------------
+    # -----------------------------------------------------
+    # Remove old chunks of same document for same user
+    # -----------------------------------------------------
 
     try:
 
-        collection.delete(
+        old_data = collection.get(
             where={
                 "$and": [
                     {
@@ -154,184 +171,263 @@ def store_document(
             }
         )
 
-    except Exception:
+        old_ids = old_data.get(
+            "ids",
+            []
+        )
 
-        pass
+        if old_ids:
+
+            collection.delete(
+                ids=old_ids
+            )
+
+            print(
+                f"Removed {len(old_ids)} old chunks."
+            )
+
+    except Exception as error:
+
+        print(
+            "Old document cleanup error:",
+            error
+        )
 
 
-    # ----------------------------------------------
-    # Embeddings
-    # ----------------------------------------------
+    # -----------------------------------------------------
+    # Create embeddings
+    # -----------------------------------------------------
 
     embeddings = create_embeddings(
         new_chunks
     )
 
+    if not embeddings:
 
-    # ----------------------------------------------
-    # IDs
-    # ----------------------------------------------
+        print(
+            "Embedding creation failed."
+        )
+
+        return 0
+
+
+    # -----------------------------------------------------
+    # Create IDs
+    # -----------------------------------------------------
 
     ids = [
-
         str(uuid.uuid4())
-
         for _ in new_chunks
-
     ]
 
 
-    # ----------------------------------------------
+    # -----------------------------------------------------
     # Metadata
-    # ----------------------------------------------
+    # -----------------------------------------------------
 
-    metadatas = [
+    metadatas = []
 
-        {
-            "source": source,
-            "user_id": user_id
-        }
+    documents = []
 
-        for _ in new_chunks
+    for chunk in new_chunks:
 
-    ]
+        metadatas.append(
+            {
+                "source": str(source),
+                "user_id": user_id,
+                "page": int(
+                    chunk["page"]
+                )
+            }
+        )
+
+        documents.append(
+            chunk["text"]
+        )
 
 
-    # ----------------------------------------------
-    # Store
-    # ----------------------------------------------
+    # -----------------------------------------------------
+    # Store in Chroma
+    # -----------------------------------------------------
 
     collection.add(
-
         ids=ids,
-
-        documents=new_chunks,
-
         embeddings=embeddings,
-
+        documents=documents,
         metadatas=metadatas
-
     )
 
 
-    return len(
-        new_chunks
+    print(
+        "================================"
+    )
+
+    print(
+        "DOCUMENT STORED"
+    )
+
+    print(
+        f"User ID: {user_id}"
+    )
+
+    print(
+        f"Source: {source}"
+    )
+
+    print(
+        f"Chunks stored: {len(new_chunks)}"
+    )
+
+    print(
+        f"Total Chroma chunks: {collection.count()}"
+    )
+
+    print(
+        "================================"
     )
 
 
-# ==================================================
+    return len(new_chunks)
+
+
+# =========================================================
 # SEARCH SIMILAR CHUNKS
-# ==================================================
-
-def search_similar_chunks(
-    question,
-    user_id,
-    top_k=3
-):
-
-    total = collection.count()
-
-
-    if total == 0:
-
-        return []
-
-
-    question_embedding = model.encode(
-        [question]
-    ).tolist()
-
-
-    results = collection.query(
-
-        query_embeddings=
-            question_embedding,
-
-        n_results=min(
-            top_k,
-            total
-        ),
-
-        where={
-            "user_id": user_id
-        }
-
-    )
-
-
-    if not results["documents"]:
-
-        return []
-
-
-    return results[
-        "documents"
-    ][0]
-
-
-# ==================================================
-# SEARCH WITH SOURCES
-# ==================================================
+# =========================================================
 
 def search_similar_chunks_with_sources(
     question,
     user_id,
-    top_k=3
+    top_k=5
 ):
+
+    # IMPORTANT:
+    # Convert user_id to string
+    # because metadata is stored as string
+    user_id = str(user_id)
+
+    print(
+        "================================"
+    )
+
+    print(
+        "RAG SEARCH STARTED"
+    )
+
+    print(
+        f"Question: {question}"
+    )
+
+    print(
+        f"User ID: {user_id}"
+    )
+
+
+    # -----------------------------------------------------
+    # Check database
+    # -----------------------------------------------------
 
     total = collection.count()
 
+    print(
+        f"Total Chroma chunks: {total}"
+    )
 
     if total == 0:
+
+        print(
+            "Chroma database is empty."
+        )
+
+        print(
+            "================================"
+        )
 
         return []
 
 
+    # -----------------------------------------------------
+    # Create question embedding
+    # -----------------------------------------------------
+
     question_embedding = model.encode(
-        [question]
+        [question],
+        normalize_embeddings=True
     ).tolist()
 
 
-    results = collection.query(
+    # -----------------------------------------------------
+    # Search Chroma
+    # -----------------------------------------------------
 
-        query_embeddings=
+    try:
+
+        results = collection.query(
+
+            query_embeddings=
             question_embedding,
 
-        n_results=min(
-            top_k,
-            total
-        ),
+            n_results=min(
+                top_k,
+                total
+            ),
 
-        where={
-            "user_id": user_id
-        },
+            where={
+                "user_id": user_id
+            },
 
-        include=[
-            "documents",
-            "metadatas",
-            "distances"
-        ]
+            include=[
+                "documents",
+                "metadatas",
+                "distances"
+            ]
+        )
 
-    )
+    except Exception as error:
 
+        print(
+            "Chroma search error:",
+            error
+        )
+
+        print(
+            "================================"
+        )
+
+        return []
+
+
+    # -----------------------------------------------------
+    # Extract results
+    # -----------------------------------------------------
 
     documents = results.get(
         "documents",
         [[]]
     )[0]
 
-
     metadatas = results.get(
         "metadatas",
         [[]]
     )[0]
-
 
     distances = results.get(
         "distances",
         [[]]
     )[0]
 
+
+    print(
+        f"Retrieved chunks: {len(documents)}"
+    )
+
+    print(
+        f"Distances: {distances}"
+    )
+
+
+    # -----------------------------------------------------
+    # Prepare output
+    # -----------------------------------------------------
 
     output = []
 
@@ -342,7 +438,6 @@ def search_similar_chunks_with_sources(
 
         metadata = {}
 
-
         if index < len(metadatas):
 
             metadata = (
@@ -351,74 +446,99 @@ def search_similar_chunks_with_sources(
             )
 
 
-        source = metadata.get(
-            "source",
-            "Unknown document"
-        )
-
-
         distance = None
-
 
         if index < len(distances):
 
             distance = distances[index]
 
 
-        output.append({
+        output.append(
+            {
+                "text": document,
 
-            "text": document,
+                "source":
+                    metadata.get(
+                        "source",
+                        "Unknown document"
+                    ),
 
-            "source": source,
+                "page":
+                    metadata.get(
+                        "page",
+                        "Unknown"
+                    ),
 
-            "distance": distance
+                "distance":
+                    distance
+            }
+        )
 
-        })
+
+    print(
+        f"Final RAG results: {len(output)}"
+    )
+
+    print(
+        "================================"
+    )
 
 
     return output
 
 
-# ==================================================
-# GET USER DOCUMENTS
-# ==================================================
+# =========================================================
+# GET UPLOADED DOCUMENTS
+# =========================================================
 
 def get_uploaded_documents(
     user_id
 ):
 
-    results = collection.get(
+    user_id = str(user_id)
 
-        where={
-            "user_id": user_id
-        },
+    try:
 
-        include=[
-            "metadatas"
-        ]
+        results = collection.get(
 
-    )
+            where={
+                "user_id": user_id
+            },
+
+            include=[
+                "metadatas"
+            ]
+        )
+
+    except Exception as error:
+
+        print(
+            "Get documents error:",
+            error
+        )
+
+        return []
 
 
     documents = set()
 
 
-    if results["metadatas"]:
+    for metadata in results.get(
+        "metadatas",
+        []
+    ):
 
-        for metadata in results["metadatas"]:
+        if metadata:
 
-            if metadata:
+            source = metadata.get(
+                "source"
+            )
 
-                source = metadata.get(
-                    "source"
+            if source:
+
+                documents.add(
+                    source
                 )
-
-
-                if source:
-
-                    documents.add(
-                        source
-                    )
 
 
     return sorted(
@@ -426,31 +546,73 @@ def get_uploaded_documents(
     )
 
 
-# ==================================================
-# DELETE USER DOCUMENT
-# ==================================================
+# =========================================================
+# DELETE DOCUMENT
+# =========================================================
 
 def delete_document(
     source,
     user_id
 ):
 
+    user_id = str(user_id)
+
     try:
 
-        collection.delete(
+        results = collection.get(
 
             where={
                 "$and": [
                     {
-                        "source": source
+                        "source":
+                            str(source)
                     },
                     {
-                        "user_id": user_id
+                        "user_id":
+                            user_id
                     }
                 ]
             }
-
         )
+
+
+        ids = results.get(
+            "ids",
+            []
+        )
+
+
+        if ids:
+
+            collection.delete(
+                ids=ids
+            )
+
+
+        print(
+            "================================"
+        )
+
+        print(
+            "DOCUMENT DELETED"
+        )
+
+        print(
+            f"Source: {source}"
+        )
+
+        print(
+            f"User ID: {user_id}"
+        )
+
+        print(
+            f"Deleted chunks: {len(ids)}"
+        )
+
+        print(
+            "================================"
+        )
+
 
         return True
 
