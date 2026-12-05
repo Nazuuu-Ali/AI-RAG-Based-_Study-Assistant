@@ -18,7 +18,6 @@ from fastapi import (
 )
 
 from fastapi.responses import HTMLResponse
-from fastapi import FastAPI, HTTPException, Depends
 
 from fastapi.security import (
     HTTPBearer,
@@ -78,11 +77,14 @@ OPENROUTER_API_KEY = os.getenv(
 
 
 JWT_SECRET_KEY = os.getenv(
-    "JWT_SECRET_KEY"
+    "JWT_SECRET_KEY",
+    "change-this-secret-in-vercel"
 )
 
 
 JWT_ALGORITHM = "HS256"
+
+UPLOAD_BASE_DIR = os.path.join("/tmp", "uploads")
 
 
 # =========================================================
@@ -124,7 +126,10 @@ security = HTTPBearer()
 # CREATE DATABASE TABLES
 # =========================================================
 
-create_table()
+try:
+    create_table()
+except Exception as error:
+    print("Initial table creation warning:", error)
 
 
 # =========================================================
@@ -571,9 +576,6 @@ def login(
 
 
 # =========================================================
-# UPLOAD PDF
-# ========================================================
-# =========================================================
 # UPLOAD DOCUMENTS
 # =========================================================
 
@@ -591,10 +593,6 @@ async def upload_pdfs(
             detail="Please upload at least one file"
         )
 
-    # ==========================================
-    # SUPPORTED FILE TYPES
-    # ==========================================
-
     allowed_extensions = {
         ".pdf",
         ".docx",
@@ -605,12 +603,8 @@ async def upload_pdfs(
         ".md"
     }
 
-    # ==========================================
-    # USER UPLOAD DIRECTORY
-    # ==========================================
-
     upload_directory = os.path.join(
-        "uploads",
+        UPLOAD_BASE_DIR,
         str(user_id)
     )
 
@@ -622,34 +616,18 @@ async def upload_pdfs(
     uploaded_files = []
     skipped_files = []
 
-    # ==========================================
-    # PROCESS EACH FILE
-    # ==========================================
-
     for file in files:
 
         if not file.filename:
             continue
 
-        # --------------------------------------
-        # SAFE FILE NAME
-        # --------------------------------------
-
         safe_filename = os.path.basename(
             file.filename
         )
 
-        # --------------------------------------
-        # GET FILE EXTENSION
-        # --------------------------------------
-
         extension = os.path.splitext(
             safe_filename
         )[1].lower()
-
-        # --------------------------------------
-        # CHECK FILE TYPE
-        # --------------------------------------
 
         if extension not in allowed_extensions:
 
@@ -659,18 +637,10 @@ async def upload_pdfs(
 
             continue
 
-        # --------------------------------------
-        # FILE PATH
-        # --------------------------------------
-
         file_path = os.path.join(
             upload_directory,
             safe_filename
         )
-
-        # --------------------------------------
-        # SAVE FILE
-        # --------------------------------------
 
         try:
 
@@ -698,10 +668,6 @@ async def upload_pdfs(
 
             continue
 
-        # --------------------------------------
-        # EXTRACT TEXT
-        # --------------------------------------
-
         try:
 
             pages = extract_text_from_file(
@@ -727,10 +693,6 @@ async def upload_pdfs(
 
             continue
 
-        # --------------------------------------
-        # CHECK EXTRACTED TEXT
-        # --------------------------------------
-
         if not pages:
 
             print(
@@ -749,10 +711,6 @@ async def upload_pdfs(
             )
 
             continue
-
-        # --------------------------------------
-        # CREATE CHUNKS
-        # --------------------------------------
 
         chunks = split_text(
             pages
@@ -777,10 +735,6 @@ async def upload_pdfs(
 
             continue
 
-        # --------------------------------------
-        # STORE IN CHROMADB
-        # --------------------------------------
-
         try:
 
             chunk_count = store_document(
@@ -792,7 +746,7 @@ async def upload_pdfs(
         except Exception as error:
 
             print(
-                "ChromaDB storage error:",
+                "Vector storage error:",
                 error
             )
 
@@ -808,19 +762,11 @@ async def upload_pdfs(
 
             continue
 
-        # --------------------------------------
-        # SAVE DATABASE RECORD
-        # --------------------------------------
-
         save_document(
             user_id=user_id,
             filename=safe_filename,
             chunk_count=chunk_count
         )
-
-        # --------------------------------------
-        # ADD TO SUCCESS LIST
-        # --------------------------------------
 
         uploaded_files.append({
 
@@ -832,10 +778,6 @@ async def upload_pdfs(
 
         })
 
-    # ==========================================
-    # CHECK RESULT
-    # ==========================================
-
     if not uploaded_files:
 
         raise HTTPException(
@@ -843,10 +785,6 @@ async def upload_pdfs(
             detail=
                 "No supported files could be processed."
         )
-
-    # ==========================================
-    # RESPONSE
-    # ==========================================
 
     return {
 
@@ -967,9 +905,7 @@ def delete_document_by_id(
     filename = document["filename"]
 
 
-    # Delete Chroma vectors
-
-    chroma_deleted = delete_document(
+    vector_deleted = delete_document(
 
         filename,
 
@@ -977,8 +913,6 @@ def delete_document_by_id(
 
     )
 
-
-    # Delete database record
 
     database_deleted = (
         delete_document_record(
@@ -991,11 +925,9 @@ def delete_document_by_id(
     )
 
 
-    # Delete actual PDF
-
     file_path = os.path.join(
 
-        "uploads",
+        UPLOAD_BASE_DIR,
 
         str(user_id),
 
@@ -1033,7 +965,7 @@ def delete_document_by_id(
             database_deleted,
 
         "vector_data_deleted":
-            chroma_deleted
+            vector_deleted
 
     }
 
@@ -1058,10 +990,6 @@ def ask_ai(
             detail="Question cannot be empty"
         )
 
-    # -----------------------------------------
-    # RAG SEARCH
-    # -----------------------------------------
-
     results = search_similar_chunks_with_sources(
         question=question,
         user_id=user_id,
@@ -1079,10 +1007,6 @@ def ask_ai(
         print("DISTANCE:", result["distance"])
 
     print("=================================")
-
-    # -----------------------------------------
-    # NO RESULTS
-    # -----------------------------------------
 
     if not results:
 
@@ -1103,10 +1027,6 @@ def ask_ai(
             "sources": []
         }
 
-    # -----------------------------------------
-    # BUILD CONTEXT
-    # -----------------------------------------
-
     context_parts = []
 
     for result in results:
@@ -1125,10 +1045,6 @@ CONTENT:
         )
 
     context = "\n\n".join(context_parts)
-
-    # -----------------------------------------
-    # AI PROMPT
-    # -----------------------------------------
 
     prompt = f"""
 You are an AI Study Assistant.
@@ -1160,10 +1076,6 @@ USER QUESTION:
 
 ANSWER:
 """
-
-    # -----------------------------------------
-    # OPENROUTER
-    # -----------------------------------------
 
     try:
 
@@ -1200,19 +1112,11 @@ ANSWER:
             detail="AI service error. Please try again."
         )
 
-    # -----------------------------------------
-    # SAVE CHAT
-    # -----------------------------------------
-
     save_chat(
         user_id,
         question,
         answer
     )
-
-    # -----------------------------------------
-    # SOURCES
-    # -----------------------------------------
 
     sources = []
 
@@ -1284,10 +1188,6 @@ def generate_mcqs(
         )
 
 
-    # -----------------------------------------
-    # RETRIEVE MATERIAL
-    # -----------------------------------------
-
     results = (
         search_similar_chunks_with_sources(
 
@@ -1312,10 +1212,6 @@ def generate_mcqs(
 
         )
 
-
-    # -----------------------------------------
-    # CONTEXT
-    # -----------------------------------------
 
     context_parts = []
 
@@ -1342,10 +1238,6 @@ CONTENT:
         context_parts
     )
 
-
-    # -----------------------------------------
-    # MCQ PROMPT
-    # -----------------------------------------
 
     prompt = f"""
 
@@ -1388,10 +1280,6 @@ Required format:
 
 """
 
-
-    # -----------------------------------------
-    # OPENROUTER
-    # -----------------------------------------
 
     try:
 
@@ -1442,9 +1330,6 @@ Required format:
         )
 
 
-    # -----------------------------------------
-    # CLEAN JSON
-    # -----------------------------------------
     try:
 
         clean_answer = raw_answer.strip()
@@ -1760,6 +1645,11 @@ def study_plan(
 @app.on_event("startup")
 async def startup_event():
 
+    try:
+        create_table()
+    except Exception as error:
+        print("Startup table creation warning:", error)
+
     print(
         "========================================"
     )
@@ -1779,9 +1669,8 @@ async def startup_event():
     print(
         "========================================"
     )
-    # =========================================================
-# SUMMARIZE DOCUMENT
-# =========================================================
+
+
 # =========================================================
 # SUMMARIZE DOCUMENT
 # =========================================================
@@ -1795,14 +1684,12 @@ def summarize_document(
 
         user_id = int(user_id)
 
-        # Retrieve chunks from the user's study material
         results = search_similar_chunks_with_sources(
             "Give a complete summary of this document",
             user_id,
             top_k=10
         )
 
-        # Keep only the selected document
         document_results = [
             item
             for item in results
