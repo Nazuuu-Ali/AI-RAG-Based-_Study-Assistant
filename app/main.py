@@ -1,5 +1,6 @@
 import os
 import json
+from pathlib import Path
 from datetime import datetime, timedelta
 
 import jwt
@@ -84,6 +85,7 @@ JWT_SECRET_KEY = os.getenv(
 
 JWT_ALGORITHM = "HS256"
 
+BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_BASE_DIR = os.path.join("/tmp", "uploads")
 
 
@@ -326,34 +328,24 @@ class StudyPlanRequest(BaseModel):
 )
 def home():
 
-    try:
+    candidate_paths = [
+        BASE_DIR / "templates" / "index.html",
+        BASE_DIR / "app" / "templates" / "index.html",
+        Path("app/templates/index.html"),
+    ]
 
-        with open(
+    for template_path in candidate_paths:
+        if template_path.exists():
+            return template_path.read_text(encoding="utf-8")
 
-            "app/templates/index.html",
-
-            "r",
-
-            encoding="utf-8"
-
-        ) as file:
-
-            return file.read()
-
-
-    except FileNotFoundError:
-
-        return """
-
-        <h1>
-            AI Study Assistant
-        </h1>
-
-        <p>
-            Frontend file not found.
-        </p>
-
-        """
+    return """
+    <h1>
+        AI Study Assistant
+    </h1>
+    <p>
+        Frontend file not found.
+    </p>
+    """
 
 
 # =========================================================
