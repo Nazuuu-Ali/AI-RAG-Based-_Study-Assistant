@@ -186,6 +186,39 @@
             background: #4338ca;
         }
 
+        .forgot-row {
+            margin-top: 12px;
+            text-align: center;
+        }
+
+        .link-btn {
+            border: none;
+            background: transparent;
+            color: #4f46e5;
+            font-size: 13px;
+            font-weight: 600;
+            padding: 4px 6px;
+        }
+
+        .link-btn:hover {
+            text-decoration: underline;
+            color: #4338ca;
+        }
+
+        .reset-header {
+            margin-bottom: 16px;
+        }
+
+        .reset-header h3 {
+            font-size: 18px;
+            margin-bottom: 4px;
+        }
+
+        .reset-header p {
+            font-size: 13px;
+            color: #667085;
+        }
+
         .message {
             margin-top: 12px;
 
@@ -905,7 +938,10 @@
         </div>
 
 
-        <div class="auth-tabs">
+        <div
+            id="authTabs"
+            class="auth-tabs"
+        >
 
             <button
                 id="loginTab"
@@ -968,6 +1004,19 @@
                 Login
             </button>
 
+
+            <div class="forgot-row">
+
+                <button
+                    type="button"
+                    class="link-btn"
+                    onclick="showAuth('forgot')"
+                >
+                    Forgot Password?
+                </button>
+
+            </div>
+
         </form>
 
 
@@ -1028,6 +1077,77 @@
             >
                 Create Account
             </button>
+
+        </form>
+
+
+        <!-- FORGOT PASSWORD -->
+
+        <form
+            id="forgotPasswordForm"
+            style="display:none"
+            onsubmit="resetPasswordUser(event)"
+        >
+
+            <div class="reset-header">
+
+                <h3>Reset Password</h3>
+
+                <p>
+                    Enter your registered email and new password.
+                </p>
+
+            </div>
+
+
+            <div class="form-group">
+
+                <label>Registered Email</label>
+
+                <input
+                    type="email"
+                    id="resetEmail"
+                    placeholder="Enter your registered email"
+                    required
+                >
+
+            </div>
+
+
+            <div class="form-group">
+
+                <label>New Password</label>
+
+                <input
+                    type="password"
+                    id="resetNewPassword"
+                    placeholder="Minimum 6 characters"
+                    minlength="6"
+                    required
+                >
+
+            </div>
+
+
+            <button
+                type="submit"
+                class="primary-btn"
+            >
+                Reset Password
+            </button>
+
+
+            <div class="forgot-row">
+
+                <button
+                    type="button"
+                    class="link-btn"
+                    onclick="showAuth('login')"
+                >
+                    ← Back to Login
+                </button>
+
+            </div>
 
         </form>
 
@@ -1316,9 +1436,9 @@
                     <br>
 
 
-                  <button 
-    class="upload-btn" 
-    onclick="uploadPDFs()" 
+                  <button
+    class="upload-btn"
+    onclick="uploadPDFs()"
 >
     Upload Files
 </button>
@@ -1792,7 +1912,7 @@ async function apiRequest(
 
 
 /* =========================================================
-   AUTH TABS
+   AUTH TABS & FORGOT PASSWORD
 ========================================================= */
 
 function showAuth(type) {
@@ -1803,6 +1923,12 @@ function showAuth(type) {
     const registerForm =
         $("registerForm");
 
+    const forgotForm =
+        $("forgotPasswordForm");
+
+    const authTabs =
+        $("authTabs");
+
     const loginTab =
         $("loginTab");
 
@@ -1812,10 +1938,16 @@ function showAuth(type) {
 
     if (type === "login") {
 
+        authTabs.style.display =
+            "flex";
+
         loginForm.style.display =
             "block";
 
         registerForm.style.display =
+            "none";
+
+        forgotForm.style.display =
             "none";
 
         loginTab.classList.add(
@@ -1826,13 +1958,19 @@ function showAuth(type) {
             "active"
         );
 
-    } else {
+    } else if (type === "register") {
+
+        authTabs.style.display =
+            "flex";
 
         loginForm.style.display =
             "none";
 
         registerForm.style.display =
             "block";
+
+        forgotForm.style.display =
+            "none";
 
         loginTab.classList.remove(
             "active"
@@ -1841,6 +1979,27 @@ function showAuth(type) {
         registerTab.classList.add(
             "active"
         );
+
+    } else if (type === "forgot") {
+
+        authTabs.style.display =
+            "none";
+
+        loginForm.style.display =
+            "none";
+
+        registerForm.style.display =
+            "none";
+
+        forgotForm.style.display =
+            "block";
+
+        const prefetchedEmail =
+            $("loginEmail").value.trim();
+
+        if (prefetchedEmail && !$("resetEmail").value.trim()) {
+            $("resetEmail").value = prefetchedEmail;
+        }
 
     }
 
@@ -2010,6 +2169,96 @@ async function loginUser(event) {
 
 
         openApp();
+
+    } catch (error) {
+
+        showAuthMessage(
+            getErrorMessage(error),
+            "error"
+        );
+
+    }
+
+}
+
+
+
+/* =========================================================
+   RESET PASSWORD
+========================================================= */
+
+async function resetPasswordUser(event) {
+
+    event.preventDefault();
+
+
+    const email =
+        $("resetEmail")
+        .value
+        .trim();
+
+    const newPassword =
+        $("resetNewPassword")
+        .value;
+
+
+    try {
+
+        const response =
+            await fetch(
+                "/reset-password",
+                {
+                    method: "POST",
+
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+
+                    body: JSON.stringify({
+                        email,
+                        new_password: newPassword
+                    })
+                }
+            );
+
+
+        let data = {};
+
+        try {
+
+            data =
+                await response.json();
+
+        } catch {
+
+            data = {};
+
+        }
+
+
+        if (!response.ok) {
+
+            throw new Error(
+                data.detail ||
+                "Could not reset password."
+            );
+
+        }
+
+
+        $("resetNewPassword").value = "";
+
+        $("loginEmail").value = email;
+
+        $("loginPassword").value = "";
+
+        showAuth("login");
+
+        showAuthMessage(
+            data.message ||
+            "Password reset successful. Please login with your new password.",
+            "success"
+        );
 
     } catch (error) {
 
@@ -2551,61 +2800,7 @@ async function loadDocuments() {
                     }
                 );
 
-async function deleteDocument(documentId) {
 
-    if (!documentId) {
-
-        alert(
-            "Document ID not found."
-        );
-
-        return;
-    }
-
-    const confirmed =
-        window.confirm(
-            "Are you sure you want to delete this document?"
-        );
-
-    if (!confirmed) {
-        return;
-    }
-
-    try {
-
-        await apiRequest(
-            `/documents/${documentId}`,
-            {
-                method: "DELETE"
-            }
-        );
-
-        alert(
-            "🗑️ Document deleted successfully."
-        );
-
-        await loadDocuments();
-
-        if (
-            typeof loadDashboard === "function"
-        ) {
-            await loadDashboard();
-        }
-
-    } catch (error) {
-
-        console.error(
-            "Delete document error:",
-            error
-        );
-
-        alert(
-            "Delete Error: " +
-            getErrorMessage(error)
-        );
-    }
-
-}
                 // =========================================
                 // DELETE BUTTON
                 // =========================================
@@ -2686,6 +2881,63 @@ async function deleteDocument(documentId) {
             </div>
         `;
 
+    }
+
+}
+
+
+async function deleteDocument(documentId) {
+
+    if (!documentId) {
+
+        alert(
+            "Document ID not found."
+        );
+
+        return;
+    }
+
+    const confirmed =
+        window.confirm(
+            "Are you sure you want to delete this document?"
+        );
+
+    if (!confirmed) {
+        return;
+    }
+
+    try {
+
+        await apiRequest(
+            `/documents/${documentId}`,
+            {
+                method: "DELETE"
+            }
+        );
+
+        alert(
+            "🗑️ Document deleted successfully."
+        );
+
+        await loadDocuments();
+
+        if (
+            typeof loadDashboard === "function"
+        ) {
+            await loadDashboard();
+        }
+
+    } catch (error) {
+
+        console.error(
+            "Delete document error:",
+            error
+        );
+
+        alert(
+            "Delete Error: " +
+            getErrorMessage(error)
+        );
     }
 
 }
@@ -3298,10 +3550,6 @@ async function summarizeDocument(source) {
 
 }
 
-
-// =========================================================
-
-// =========================================================
 
 /* =========================================================
    SUBMIT QUIZ
