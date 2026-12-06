@@ -37,6 +37,7 @@ from app.database import (
     create_user,
     get_user_by_email,
     verify_password,
+    update_user_password,
 
     save_quiz,
     get_quiz_history,
@@ -72,8 +73,13 @@ from app.rag import (
 load_dotenv()
 
 
-OPENROUTER_API_KEY = os.getenv(
-    "OPENROUTER_API_KEY"
+GROQ_API_KEY = os.getenv(
+    "GROQ_API_KEY"
+)
+
+GROQ_MODEL = os.getenv(
+    "GROQ_MODEL",
+    "llama-3.1-8b-instant"
 )
 
 
@@ -90,16 +96,16 @@ UPLOAD_BASE_DIR = os.path.join("/tmp", "uploads")
 
 
 # =========================================================
-# OPENROUTER CLIENT
+# GROQ CLIENT
 # =========================================================
 
 client = OpenAI(
 
     base_url=
-        "https://openrouter.ai/api/v1",
+        "https://api.groq.com/openai/v1",
 
     api_key=
-        OPENROUTER_API_KEY
+        GROQ_API_KEY
 
 )
 
@@ -302,6 +308,13 @@ class LoginRequest(BaseModel):
     email: str
 
     password: str
+
+
+class ResetPasswordRequest(BaseModel):
+
+    email: str
+
+    new_password: str
 
 
 class QuizRequest(BaseModel):
@@ -563,6 +576,87 @@ def login(
                 user["email"]
 
         }
+
+    }
+
+
+# =========================================================
+# FORGOT / RESET PASSWORD
+# =========================================================
+
+@app.post("/reset-password")
+def reset_password(
+    data: ResetPasswordRequest
+):
+
+    email = data.email.strip().lower()
+
+    new_password = data.new_password
+
+
+    if not email:
+
+        raise HTTPException(
+
+            status_code=400,
+
+            detail="Email is required"
+
+        )
+
+
+    if len(new_password) < 6:
+
+        raise HTTPException(
+
+            status_code=400,
+
+            detail=
+                "Password must contain at least 6 characters"
+
+        )
+
+
+    user = get_user_by_email(
+        email
+    )
+
+
+    if user is None:
+
+        raise HTTPException(
+
+            status_code=404,
+
+            detail="No account found with this email"
+
+        )
+
+
+    updated = update_user_password(
+
+        email,
+
+        new_password
+
+    )
+
+
+    if not updated:
+
+        raise HTTPException(
+
+            status_code=500,
+
+            detail="Could not reset password"
+
+        )
+
+
+    return {
+
+        "message":
+            "Password reset successful. Please login with your new password."
 
     }
 
@@ -1072,13 +1166,13 @@ ANSWER:
     try:
 
         response = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
+            "https://api.groq.com/openai/v1/chat/completions",
             headers={
-                "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+                "Authorization": f"Bearer {GROQ_API_KEY}",
                 "Content-Type": "application/json"
             },
             json={
-                "model": "openrouter/free",
+                "model": GROQ_MODEL,
                 "messages": [
                     {
                         "role": "user",
@@ -1097,7 +1191,7 @@ ANSWER:
 
     except Exception as error:
 
-        print("OpenRouter error:", error)
+        print("Groq error:", error)
 
         raise HTTPException(
             status_code=500,
@@ -1277,7 +1371,7 @@ Required format:
 
         response = client.chat.completions.create(
 
-            model="openrouter/free",
+            model=GROQ_MODEL,
 
             messages=[
 
@@ -1655,7 +1749,7 @@ async def startup_event():
     )
 
     print(
-        "OpenRouter: ACTIVE"
+        "Groq API: ACTIVE"
     )
 
     print(
@@ -1719,7 +1813,7 @@ SUMMARY:
 """
 
         response = client.chat.completions.create(
-            model="openrouter/free",
+            model=GROQ_MODEL,
             messages=[
                 {
                     "role": "system",
@@ -1812,7 +1906,7 @@ EXPLANATION:
 """
 
         response = client.chat.completions.create(
-            model="openrouter/free",
+            model=GROQ_MODEL,
             messages=[
                 {
                     "role": "system",
