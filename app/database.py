@@ -121,6 +121,28 @@ def verify_password(password, hashed_password):
     )
 
 
+def update_user_password(email, new_password):
+    connection = get_connection()
+    cursor = connection.cursor()
+
+    hashed_password = bcrypt.hashpw(
+        new_password.encode("utf-8"),
+        bcrypt.gensalt()
+    ).decode("utf-8")
+
+    cursor.execute("""
+        UPDATE users
+        SET password = ?
+        WHERE email = ?
+    """, (hashed_password, email))
+
+    updated = cursor.rowcount > 0
+    connection.commit()
+    connection.close()
+
+    return updated
+
+
 def save_document(user_id, filename, chunk_count):
     connection = get_connection()
     cursor = connection.cursor()
